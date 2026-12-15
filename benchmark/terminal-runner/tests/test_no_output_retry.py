@@ -89,6 +89,50 @@ def _run_loop(
     return result, commands
 
 
+@pytest.mark.parametrize("retry", [False, True])
+@pytest.mark.parametrize("stream", ["stdout", "stderr"])
+def test_json_warning_does_not_hide_the_reply(
+    runner: Any, retry: bool, stream: str
+) -> None:
+    _, reply, _ = _reply("```bash\nprintf done\n```")
+    warning = '{"level":"warn","message":"using cached settings"}'
+    turn = (0, reply, warning) if stream == "stdout" else (0, warning, reply)
+    replies = [turn, _reply("TASK_COMPLETE"), _reply("TASK_COMPLETE")]
+    if retry:
+        replies.insert(0, (-9, "", "no stdout for 1s (likely API hang)"))
+
+    result, calls = _run_loop(runner, replies)
+
+    assert result["returncode"] == 0
+    assert len(result["harbor_executions"]) == 1
+    assert len(calls) == (3 if retry else 2)
+    assert calls[-1][calls[-1].index("--session-id") + 1] == "fixture-session"
+
+
+@pytest.mark.parametrize(
+    ("stdout", "stderr"),
+    [
+        (_reply("from stdout")[1], _reply("from stderr")[1]),
+        ('{"message":"out"}', '{"message":"err"}'),
+    ],
+)
+def test_equally_plausible_streams_keep_stderr_precedence(
+    runner: Any, stdout: str, stderr: str
+) -> None:
+    assert runner.OpenClawExternalAgent._parse_reply(stdout, stderr) == json.loads(stderr)
+
+
+def test_json_warning_does_not_hide_failed_session(runner: Any) -> None:
+    reply = json.dumps({"meta": {"agentMeta": {"sessionId": "trial"}}})
+    result, _ = _run_loop(
+        runner,
+        [(2, reply, '{"level":"warn"}')],
+        session_files={"trial.jsonl": 6, "other.jsonl": 91},
+    )
+    assert result["returncode"] == 2
+    assert result["session_tokens"]["total_tokens"] == 6
+
+
 def test_successful_retry_establishes_the_session_for_the_next_turn(runner: Any) -> None:
     failure = (-9, "", "no stdout for 1s (likely API hang)")
     result, commands = _run_loop(

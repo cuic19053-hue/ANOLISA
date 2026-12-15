@@ -500,7 +500,7 @@ class OpenClawExternalAgent(BaseAgent):
                 None, partial(self._sync_run_openclaw, cmd, self._extra_env)
             )
 
-            parsed = self._try_parse_json(stderr_text) or self._try_parse_json(stdout_text)
+            parsed = self._parse_reply(stdout_text, stderr_text)
             parsed_label = "dict" if isinstance(parsed, dict) else type(parsed).__name__
             self.logger.info(
                 "%s: iteration %d | returncode=%d | parsed=%s",
@@ -533,7 +533,7 @@ class OpenClawExternalAgent(BaseAgent):
                     returncode, stdout_text, stderr_text = await loop.run_in_executor(
                         None, partial(self._sync_run_openclaw, cmd, self._extra_env)
                     )
-                    parsed = self._try_parse_json(stderr_text) or self._try_parse_json(stdout_text)
+                    parsed = self._parse_reply(stdout_text, stderr_text)
 
             # Even an unsuccessful response can identify the trial transcript.
             if not oc_session_id and isinstance(parsed, dict):
@@ -1388,6 +1388,32 @@ class OpenClawExternalAgent(BaseAgent):
             r"```(?:bash|sh|shell)\s*\n(.*?)\n```", text, re.DOTALL,
         )
         return [b.strip() for b in blocks if b.strip()]
+
+    @classmethod
+    def _parse_reply(cls, stdout: str, stderr: str) -> dict[str, Any] | None:
+        """Prefer an OpenClaw reply over JSON diagnostics on the other stream."""
+
+        def is_reply(data: dict[str, Any] | None) -> bool:
+            if not data:
+                return False
+            meta = _dict_or_empty(data.get("meta"))
+            return isinstance(data.get("payloads"), list) or any(
+                key in meta
+                for key in (
+                    "agentMeta",
+                    "finalAssistantVisibleText",
+                    "finalAssistantRawText",
+                    "toolCalls",
+                    "tool_calls",
+                )
+            )
+
+        # Keep stderr precedence when both streams carry replies or neither does.
+        err = cls._try_parse_json(stderr)
+        if is_reply(err):
+            return err
+        out = cls._try_parse_json(stdout)
+        return out if is_reply(out) else err or out
 
     @staticmethod
     def _try_parse_json(text: str) -> dict[str, Any] | None:
